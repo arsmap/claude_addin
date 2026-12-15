@@ -9,7 +9,10 @@ Public entry script for setting up Claude Code on a new PC. The machine-specific
 - `README.md` — usage.
 
 ## Rules for install.ps1
-- **Public repo: no secrets, no personal paths or e-mail addresses.** Only the config repo URL.
+- **Public repo: no secrets, no personal paths, e-mail addresses, account or repo names.** The
+  config repo URL is typed in at run time (decided 2026-12-16; the first version hard-coded it).
+- **A git repo in `~/.claude` whose remote is not the typed URL is never moved** — it is most
+  likely a typo, and moving it would hide a working setup. Only non-git folders are moved aside.
 - **Runs through `iex`**: no `param()`, no `$PSScriptRoot`, and never `exit` (it would close
   the user's PowerShell window). Everything sits in one function that `return`s.
 - **ASCII-only**, including messages: PowerShell 5.1 misreads BOM-less UTF-8.

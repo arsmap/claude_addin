@@ -3,9 +3,10 @@
 #
 #   irm https://raw.githubusercontent.com/arsmap/claude_addin/main/install.ps1 | iex
 #
-# Public on purpose: holds no secrets, only the address of the private config repo.
-# Flow: checks -> plan -> y/N -> (prerequisites, move old ~/.claude aside, clone
-# claude_config to ~/.claude, install Claude Code) -> setup/bootstrap.ps1 (private).
+# Public on purpose: holds no secrets and no account or repo names. The address of the
+# private config repo is typed in at run time (Enter reuses the one already cloned).
+# Flow: checks -> config repo URL -> plan -> y/N -> (prerequisites, move old ~/.claude
+# aside, clone the config repo to ~/.claude, install Claude Code) -> setup/bootstrap.ps1.
 #
 # Rules: never delete, never overwrite; when the state is unclear, stop and report
 # (fail-closed). Answering N is a dry run. Runs through iex, so it uses no param()
@@ -15,10 +16,7 @@
 function Invoke-ClaudeAddinInstall {
     $ErrorActionPreference = 'Continue'
 
-    $ConfigUrl        = 'https://github.com/arsmap/claude_config.git'
     $ConfigRemoteName = 'claude_config'
-    $ConfigMatch      = 'github.com/arsmap/claude_config'
-    $ConfigLogin      = 'arsmap'
     $ClaudeDir        = Join-Path $env:USERPROFILE '.claude'
     $ClaudeJson       = Join-Path $env:USERPROFILE '.claude.json'
     $BootstrapPath    = Join-Path $ClaudeDir 'setup\bootstrap.ps1'
@@ -43,6 +41,18 @@ function Invoke-ClaudeAddinInstall {
     }
     function Add-PlanStep([string]$Text, [hashtable]$Data, [scriptblock]$Action) {
         $plan.Add([pscustomobject]@{ Text = $Text; Data = $Data; Action = $Action })
+    }
+    function Get-RepoKey([string]$Url) {
+        # 'host/owner/repo' in lower case, so https, https-with-user and scp-style SSH
+        # spellings of one repo compare equal. '' when the text is not a repo URL.
+        $text = $Url.Trim()
+        if ($text -match '^https?://(?:[^@/]+@)?([^/]+)/([^/]+)/([^/]+?)(?:\.git)?/?$') {
+            return ($Matches[1] + '/' + $Matches[2] + '/' + $Matches[3]).ToLower()
+        }
+        if ($text -match '^[^@\s]+@([^:]+):([^/]+)/([^/]+?)(?:\.git)?/?$') {
+            return ($Matches[1] + '/' + $Matches[2] + '/' + $Matches[3]).ToLower()
+        }
+        return ''
     }
 
     Write-Host ''
@@ -87,7 +97,29 @@ function Invoke-ClaudeAddinInstall {
         }
     }
 
-    # --- 2. what is ~/.claude now? -------------------------------------------
+    # --- 2. which config repo? (typed in, never stored in this public script) --
+    $existingUrl = ''
+    if ($gitReady -and (Test-Path (Join-Path $ClaudeDir '.git'))) {
+        $existingUrl = "$(& git -C $ClaudeDir remote get-url $ConfigRemoteName 2>$null)".Trim()
+    }
+    Write-Host ''
+    Write-Host 'Config repo URL (your private claude_config, e.g. https://github.com/<owner>/<repo>.git)'
+    if ($existingUrl) {
+        $typed = Read-Host ('  Enter = keep the one already cloned here [' + $existingUrl + ']')
+        if (-not $typed.Trim()) { $typed = $existingUrl }
+    } else {
+        $typed = Read-Host '  URL'
+    }
+    $ConfigUrl = $typed.Trim()
+    $ConfigKey = Get-RepoKey $ConfigUrl
+    if (-not $ConfigKey) {
+        Write-Host ('[stop] not a repo URL: "' + $ConfigUrl + '" - nothing changed. Run again and type the URL.')
+        return
+    }
+    $ConfigLogin = $ConfigKey.Split('/')[1]
+    $notes.Add('[info] config repo: ' + $ConfigUrl)
+
+    # --- 3. what is ~/.claude now? -------------------------------------------
     $state = $null
     $stateDetail = ''
     if (-not (Test-Path $ClaudeDir)) {
@@ -97,9 +129,13 @@ function Invoke-ClaudeAddinInstall {
     } elseif (-not $gitReady) {
         $state = 'unknown'; $stateDetail = 'it is a git folder but git is not installed yet'
     } else {
-        $remotes = (& git -C $ClaudeDir remote -v 2>$null) -join "`n"
-        if ($remotes -notmatch [regex]::Escape($ConfigMatch)) {
-            $state = 'foreign'
+        $remoteUrls = @(& git -C $ClaudeDir remote -v 2>$null | ForEach-Object { ($_ -split '\s+')[1] } | Select-Object -Unique)
+        $remoteKeys = @($remoteUrls | ForEach-Object { Get-RepoKey $_ })
+        if ($remoteKeys -notcontains $ConfigKey) {
+            # A git repo that is not the URL just typed: most likely a typo, and moving it
+            # aside would hide a working setup. Stop instead (only non-git folders are moved).
+            $state = 'unknown'
+            $stateDetail = 'it is a git repo of ' + ($remoteUrls -join ', ') + ', not the URL typed - check the URL'
         } else {
             $dirty = @(& git -C $ClaudeDir status --porcelain 2>$null)
             $ahead = & git -C $ClaudeDir rev-list --count '@{u}..HEAD' 2>$null
@@ -152,7 +188,7 @@ function Invoke-ClaudeAddinInstall {
             }
         }
 
-        # --- 3. Claude Code itself (after the clone, before its first run) ----
+        # --- 4. Claude Code itself (after the clone, before its first run) ----
         $claudeCommand = Get-Command claude -ErrorAction SilentlyContinue
         if ($claudeCommand) {
             $ccVersion = (& claude --version 2>$null) -join ' '
